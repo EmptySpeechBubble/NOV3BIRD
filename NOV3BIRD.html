@@ -1582,6 +1582,7 @@ function updateGameboy(deltaTime) {
         let birdPoops = [];
         let rats = [];
         let trees = [];
+        let bushes = []; // Ground-level bushes for perching, food, and creature spawns
         let twigs = [];
         let butterflies = [];
 const MAX_BUTTERFLIES = 10;
@@ -1603,6 +1604,7 @@ const RAT_KING_OWL_ATTRACTION = 0.2; // Higher chance of owl spawning when rat k
         let frogs = []; // Array for frogs
         let koi = []; // Array for koi fish
         let flowers = []; // Array for flowers
+        let stones = []; // Array for decorative stones/rocks
         let specialEffects = []; // Added for special visual effects
         let crows = [];
 let crowVisitInProgress = false;
@@ -1664,6 +1666,7 @@ let foodCaches = []; // {x, y, type: 'nut'|'seed', ownerId, createdTime, expires
 
 // Firefly system - nighttime glowing insects
 let fireflies = []; // {x, y, vx, vy, glowPhase, glowIntensity, caught}
+let tallGrassPatches = []; // Ground-level tall grass sections
 let fireflyNightActive = false; // Whether fireflies should appear this night
 
 // UFO encounter system
@@ -2762,7 +2765,7 @@ function createFlower(x, y) {
             return false;
         }
 
-        // Firefly System
+        // Firefly System - Enhanced to prefer tall grass areas
         function spawnFireflies() {
             // Only spawn at night
             if (timeOfDay < 1) return;
@@ -2770,16 +2773,34 @@ function createFlower(x, y) {
             // Spawn 3-8 fireflies
             const count = 3 + Math.floor(Math.random() * 6);
             for (let i = 0; i < count; i++) {
+                let x, y;
+
+                // 70% chance to spawn near tall grass if it exists
+                if (tallGrassPatches.length > 0 && Math.random() < 0.7) {
+                    const grassPatch = tallGrassPatches[Math.floor(Math.random() * tallGrassPatches.length)];
+                    // Spawn near the grass patch (within 100px)
+                    x = grassPatch.x + (Math.random() - 0.5) * (grassPatch.width + 100);
+                    // Lower height, near grass (just above ground)
+                    y = grassPatch.y - 30 - Math.random() * 60; // 30-90px above ground
+                } else {
+                    // Random position across scene
+                    x = Math.random() * canvas.width;
+                    y = canvas.height * 0.3 + Math.random() * (canvas.height * 0.4);
+                }
+
                 fireflies.push({
-                    x: Math.random() * canvas.width,
-                    y: canvas.height * 0.3 + Math.random() * (canvas.height * 0.4),
+                    x: x,
+                    y: y,
                     vx: (Math.random() - 0.5) * 0.5,
                     vy: (Math.random() - 0.5) * 0.3,
                     glowPhase: Math.random() * Math.PI * 2,
                     glowSpeed: 0.02 + Math.random() * 0.02,
                     glowIntensity: 0,
                     caught: false,
-                    size: 2 + Math.random()
+                    size: 2 + Math.random(),
+                    // NEW: Attraction to tall grass
+                    preferredGrassPatch: tallGrassPatches.length > 0 ?
+                        tallGrassPatches[Math.floor(Math.random() * tallGrassPatches.length)] : null
                 });
             }
             debugLog(`Spawned ${count} fireflies for the night`);
@@ -2801,6 +2822,28 @@ function createFlower(x, y) {
             }
 
             fireflies.forEach(firefly => {
+                // Gentle attraction to tall grass patches
+                if (firefly.preferredGrassPatch) {
+                    const grassX = firefly.preferredGrassPatch.x;
+                    const grassY = firefly.preferredGrassPatch.y - 50; // Hover above grass
+                    const distToGrass = distance(firefly.x, firefly.y, grassX, grassY);
+
+                    // Gentle pull toward grass if too far (subtle, not forced)
+                    if (distToGrass > 80 && Math.random() < 0.05) {
+                        const dx = grassX - firefly.x;
+                        const dy = grassY - firefly.y;
+                        firefly.vx += (dx / distToGrass) * 0.05;
+                        firefly.vy += (dy / distToGrass) * 0.05;
+
+                        // Cap velocity
+                        const speed = Math.sqrt(firefly.vx * firefly.vx + firefly.vy * firefly.vy);
+                        if (speed > 0.6) {
+                            firefly.vx = (firefly.vx / speed) * 0.6;
+                            firefly.vy = (firefly.vy / speed) * 0.6;
+                        }
+                    }
+                }
+
                 // Update position with gentle wandering
                 firefly.x += firefly.vx;
                 firefly.y += firefly.vy;
@@ -8115,6 +8158,19 @@ if (timeOfDay < 1 && Math.random() < 0.001) {
                     allPerchPositions = allPerchPositions.concat(positions);
                 });
 
+                // Add bush perching positions (birds prefer trees but can perch on bushes)
+                bushes.forEach(bush => {
+                    const perchPos = bush.getPerchPosition();
+                    allPerchPositions.push({
+                        x: perchPos.x,
+                        y: perchPos.y,
+                        inLeaves: false, // Bushes don't provide as much shelter as tree leaves
+                        tree: null, // Not a tree
+                        bush: bush, // Reference to the bush
+                        isBush: true
+                    });
+                });
+
                 // Add clock number positions as perch spots when clock is enabled
                 if (clockEnabled && window.clockNumberPositions && window.clockNumberPositions.length > 0) {
                     window.clockNumberPositions.forEach(clockSpot => {
@@ -8362,7 +8418,37 @@ if (timeOfDay < 1 && Math.random() < 0.001) {
                     }
                 }
 
-                // If no worms found, try to find food items
+                // Check for bushes with fruit (nutritious and natural food source)
+                if (!foundFood) {
+                    for (const bush of bushes) {
+                        if (bush.fruitCount > 0 &&
+                            distance(this.x, this.y, bush.x, bush.y - bush.height / 2) < visionRadius &&
+                            !this.isDangerZone(bush.x, bush.y)) {
+                            this.target = {
+                                type: 'bush',
+                                bush: bush,
+                                x: bush.x,
+                                y: bush.y - bush.height / 2 // Target near the fruit
+                            };
+                            this.state = BIRD_STATES.HUNTING;
+                            this.stateTimer = 0;
+                            foundFood = true;
+
+                            // Add to memory
+                            this.foodMemory.push({x: bush.x, y: bush.y, timestamp: now});
+
+                            // Make food call
+                            if (Math.random() < 0.25) {
+                                this.makeFoodCall(bush.x, bush.y);
+                            }
+
+                            debugLog(`Bird found ${bush.fruitType}s on bush at (${bush.x}, ${bush.y})`);
+                            break;
+                        }
+                    }
+                }
+
+                // If no worms or bush fruit found, try to find food items
                 // PRIORITY #1: Check for player-added food with 2x vision radius
                 if (!foundFood) {
                     for (const food of foodItems) {
@@ -9474,8 +9560,8 @@ if ((isRaining || timeOfDay >= 1) && Math.random() < 0.4) { // 40% chance to see
                                 );
                             }
 
-                            // Add chance to build birdhouse
-                            if (!this.isWild && Math.random() < 0.20 && this.materialsHeld === 0) {
+                            // Add chance to build birdhouse (1% chance for ~1 birdhouse per 15 min)
+                            if (!this.isWild && Math.random() < 0.01 && this.materialsHeld === 0) {
                                 this.findOrCreateBirdhouse();
                             }
                         } else {
@@ -9715,10 +9801,11 @@ if ((isRaining || timeOfDay >= 1) && Math.random() < 0.4) { // 40% chance to see
 
                     case BIRD_STATES.HUNTING:
                         // Check if target is valid
-                        if (!this.target || 
+                        if (!this.target ||
                             (this.target.type === 'worm' && worms.indexOf(this.target.worm) === -1) ||
-                            (this.target.type === 'food' && foodItems.indexOf(this.target.food) === -1)) {
-                            // Target is gone, go back to flying
+                            (this.target.type === 'food' && foodItems.indexOf(this.target.food) === -1) ||
+                            (this.target.type === 'bush' && (bushes.indexOf(this.target.bush) === -1 || this.target.bush.fruitCount === 0))) {
+                            // Target is gone or bush has no more fruit, go back to flying
                             this.state = BIRD_STATES.FLYING;
                             this.stateTimer = 0;
                             this.target = null;
@@ -9773,6 +9860,17 @@ if ((isRaining || timeOfDay >= 1) && Math.random() < 0.4) { // 40% chance to see
                                 }
                                 this.hunger = Math.max(0, this.hunger - 100); // Increased from 80
                                 debugLog(`Bird ate food at (${this.target.x}, ${this.target.y})`);
+                            } else if (this.target.type === 'bush') {
+                                // Pick fruit from bush
+                                if (this.target.bush && bushes.indexOf(this.target.bush) !== -1) {
+                                    const fruitItem = this.target.bush.pickFruit();
+                                    if (fruitItem) {
+                                        // Add fruit to ground food items
+                                        foodItems.push(fruitItem);
+                                        this.hunger = Math.max(0, this.hunger - 90); // Nutritious!
+                                        debugLog(`Bird picked ${this.target.bush.fruitType} from bush at (${this.target.x}, ${this.target.y})`);
+                                    }
+                                }
                             } else if (this.target.type === 'baby') {
                                 // Handle feeding baby birds with improved behavior
                                 if (this.target.baby && babyBirds.indexOf(this.target.baby) !== -1) {
@@ -10915,8 +11013,8 @@ if (this.pathIndex >= this.path.length) {
                                 } else if (!this.isWild && !this.myNest && twigs.length > 0 && r < 0.1) {
                                     // Find building materials
                                     this.findTwigs();
-                                } else if (!this.isWild && Math.random() < 0.3 && this.materialsHeld === 0) {
-                                    // Add chance to build birdhouse
+                                } else if (!this.isWild && Math.random() < 0.015 && this.materialsHeld === 0) {
+                                    // Add chance to build birdhouse (1.5% chance for ~1 birdhouse per 15 min)
                                     this.findOrCreateBirdhouse();
 
 
@@ -12319,6 +12417,246 @@ ctx.stroke();
         }
 
 
+// NEW: Bush class for ground-level vegetation
+class Bush {
+    constructor(x) {
+        this.x = x;
+        this.y = canvas.height * GROUND_HEIGHT_RATIO; // Ground level
+        this.width = 40 + Math.random() * 30; // Varied bush widths
+        this.height = 30 + Math.random() * 20; // Varied heights
+        this.depth = Math.random(); // For layering
+        this.scale = 1 - this.depth * 0.2; // Slightly less depth variation than trees
+
+        // Berry/seed production
+        this.hasFruit = Math.random() < 0.6; // 60% of bushes have fruit
+        this.fruitType = Math.random() < 0.5 ? 'berry' : 'seed';
+        this.fruitCount = 0;
+        this.maxFruit = 3 + Math.floor(Math.random() * 3); // 3-5 fruit max
+        this.lastFruitTime = Date.now();
+        this.fruitGrowthRate = 60000 + Math.random() * 60000; // 1-2 minutes per fruit
+
+        // Visual variety
+        this.color = this.generateBushColor();
+        this.leafDensity = Math.random(); // For visual variation
+    }
+
+    generateBushColor() {
+        // Varied green shades for bushes
+        const greenVariants = [
+            '#2d5016', // Dark green
+            '#3d6b1f', // Medium green
+            '#4a7c2f', // Light green
+            '#2a4a1a', // Forest green
+        ];
+        return greenVariants[Math.floor(Math.random() * greenVariants.length)];
+    }
+
+    update() {
+        // Grow fruit over time
+        if (this.hasFruit && this.fruitCount < this.maxFruit) {
+            const timeSinceLastFruit = Date.now() - this.lastFruitTime;
+            if (timeSinceLastFruit > this.fruitGrowthRate) {
+                this.fruitCount++;
+                this.lastFruitTime = Date.now();
+                debugLog(`Bush at (${this.x}) grew a ${this.fruitType}! (${this.fruitCount}/${this.maxFruit})`);
+            }
+        }
+    }
+
+    draw() {
+        ctx.save();
+
+        // Apply depth scaling
+        const scaledWidth = this.width * this.scale;
+        const scaledHeight = this.height * this.scale;
+        const drawY = this.y + (this.depth < 0.3 ? 10 : 0); // Foreground bushes slightly lower
+
+        // Draw bush as rounded shape with multiple circles for leafy look
+        ctx.fillStyle = this.color;
+
+        // Main bush body (3-5 overlapping circles for natural look)
+        const circleCount = 3 + Math.floor(this.leafDensity * 2);
+        for (let i = 0; i < circleCount; i++) {
+            const offsetX = (i - circleCount / 2) * (scaledWidth / circleCount);
+            const offsetY = Math.sin(i) * (scaledHeight * 0.2);
+            ctx.beginPath();
+            ctx.arc(
+                this.x + offsetX,
+                drawY + offsetY,
+                scaledWidth / (circleCount * 0.8),
+                0,
+                Math.PI * 2
+            );
+            ctx.fill();
+        }
+
+        // Draw berries/seeds if present
+        if (this.fruitCount > 0) {
+            const fruitColor = this.fruitType === 'berry' ? '#8B0000' : '#D2691E';
+            ctx.fillStyle = fruitColor;
+
+            for (let i = 0; i < this.fruitCount; i++) {
+                const angle = (i / this.fruitCount) * Math.PI * 2;
+                const fruitX = this.x + Math.cos(angle) * (scaledWidth * 0.3);
+                const fruitY = drawY + Math.sin(angle) * (scaledHeight * 0.3);
+
+                ctx.beginPath();
+                ctx.arc(fruitX, fruitY, 3 * this.scale, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        ctx.restore();
+    }
+
+    // Pick fruit from bush (returns food item or null)
+    pickFruit() {
+        if (this.fruitCount > 0) {
+            this.fruitCount--;
+            debugLog(`Fruit picked from bush at (${this.x}). Remaining: ${this.fruitCount}`);
+
+            // Create food item
+            return {
+                x: this.x,
+                y: this.y - this.height / 2,
+                type: this.fruitType,
+                lifetime: 0
+            };
+        }
+        return null;
+    }
+
+    // Check if position is suitable for perching (on top of bush)
+    getPerchPosition() {
+        return {
+            x: this.x + (Math.random() - 0.5) * this.width * 0.6,
+            y: this.y - this.height * this.scale * 0.8 // On top of bush
+        };
+    }
+}
+
+// NEW: TallGrass class for ground-level vegetation that attracts fireflies
+class TallGrass {
+    constructor(x, width) {
+        this.x = x;
+        this.width = width || (30 + Math.random() * 50); // 30-80px wide patches
+        this.y = canvas.height * GROUND_HEIGHT_RATIO; // Ground level
+        this.bladeCount = Math.floor(10 + Math.random() * 15); // 10-25 blades
+        this.height = 35 + Math.random() * 25; // 35-60px tall
+        this.color = this.generateGrassColor();
+        this.swayOffset = Math.random() * Math.PI * 2; // For animation
+    }
+
+    generateGrassColor() {
+        // Varied green shades, slightly darker than regular grass
+        const grassVariants = [
+            '#3a5f0b',
+            '#2d4a0b',
+            '#4a6f1f',
+            '#3d6b20'
+        ];
+        return grassVariants[Math.floor(Math.random() * grassVariants.length)];
+    }
+
+    update(deltaTime, timeOfDay) {
+        // Gentle swaying animation
+        this.swayOffset += deltaTime * 0.001;
+    }
+
+    draw() {
+        ctx.save();
+
+        // Draw individual grass blades
+        for (let i = 0; i < this.bladeCount; i++) {
+            const bladeX = this.x - this.width / 2 + (i / this.bladeCount) * this.width;
+            const sway = Math.sin(this.swayOffset + i * 0.5) * 3; // Gentle sway
+            const bladeHeight = this.height * (0.7 + Math.random() * 0.3); // Varied heights
+
+            // Draw grass blade as a curved line
+            ctx.strokeStyle = this.color;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(bladeX, this.y);
+
+            // Curved blade using quadratic curve
+            const midX = bladeX + sway;
+            const midY = this.y - bladeHeight / 2;
+            const topX = bladeX + sway * 1.5;
+            const topY = this.y - bladeHeight;
+
+            ctx.quadraticCurveTo(midX, midY, topX, topY);
+            ctx.stroke();
+        }
+
+        ctx.restore();
+    }
+
+    // Check if a position is within or near this grass patch
+    isNearGrass(x, y) {
+        const distX = Math.abs(x - this.x);
+        const distY = Math.abs(y - this.y);
+        return distX < this.width && distY < this.height + 20;
+    }
+}
+
+// NEW: Stone class for ground decoration
+class Stone {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y || canvas.height * GROUND_HEIGHT_RATIO; // Ground level
+        this.size = 8 + Math.random() * 15; // 8-23px
+        this.color = this.generateStoneColor();
+        this.shape = Math.random(); // For visual variety
+        this.rotation = Math.random() * Math.PI * 2;
+    }
+
+    generateStoneColor() {
+        // Varied stone/rock colors (grays, browns)
+        const stoneColors = [
+            '#696969', // Dim gray
+            '#808080', // Gray
+            '#778899', // Light slate gray
+            '#5c5c5c', // Dark gray
+            '#6b5b4f', // Brown-gray
+            '#7a7268', // Warm gray
+        ];
+        return stoneColors[Math.floor(Math.random() * stoneColors.length)];
+    }
+
+    draw() {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.rotation);
+
+        // Draw stone as irregular oval/circle
+        ctx.fillStyle = this.color;
+        ctx.beginPath();
+
+        if (this.shape < 0.5) {
+            // Round stone
+            ctx.arc(0, 0, this.size, 0, Math.PI * 2);
+        } else {
+            // Irregular stone (ellipse)
+            ctx.ellipse(0, 0, this.size, this.size * (0.7 + Math.random() * 0.4), 0, 0, Math.PI * 2);
+        }
+
+        ctx.fill();
+
+        // Add slight highlight for depth
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+        ctx.beginPath();
+        ctx.arc(-this.size * 0.2, -this.size * 0.2, this.size * 0.3, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Add shadow for depth
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.15)';
+        ctx.beginPath();
+        ctx.arc(this.size * 0.3, this.size * 0.3, this.size * 0.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+    }
+}
 
 // V26: Improved Squirrel class with less frequent spawn rate
 class Squirrel {
@@ -17211,16 +17549,29 @@ function drawAnts() {
             spawnChance = spawnChance * (1 + branchMultiplier);
 
             if (Math.random() < spawnChance) { // Reduced from 0.02 to dial back squirrel spawns
-                const x = Math.random() < 0.5 ? -30 : canvas.width + 30;
-                const y = canvas.height * GROUND_HEIGHT_RATIO - 5;
+                let x, y, spawnSource = 'edge';
+
+                // 40% chance to spawn from a bush if bushes exist
+                if (bushes.length > 0 && Math.random() < 0.4) {
+                    const bush = bushes[Math.floor(Math.random() * bushes.length)];
+                    x = bush.x;
+                    y = bush.y;
+                    spawnSource = 'bush';
+                } else {
+                    // Spawn from edge
+                    x = Math.random() < 0.5 ? -30 : canvas.width + 30;
+                    y = canvas.height * GROUND_HEIGHT_RATIO - 5;
+                }
 
                 const squirrel = new Squirrel(x, y);
                 // Set initial direction based on entry point
-                squirrel.direction = x < 0 ? 1 : -1;
+                squirrel.direction = x < 50 ? 1 : (x > canvas.width - 50 ? -1 : (Math.random() < 0.5 ? 1 : -1));
 
                 squirrels.push(squirrel);
 
-                if (totalBranches > 10) {
+                if (spawnSource === 'bush') {
+                    debugLog(`Squirrel emerged from bush at (${x}, ${y})`);
+                } else if (totalBranches > 10) {
                     debugLog(`Squirrel attracted by ${totalBranches} branches!`);
                 } else {
                     debugLog(`Squirrel spawned at (${x}, ${y})`);
@@ -17243,8 +17594,19 @@ function drawAnts() {
             spawnChance = spawnChance * (1 + poopMultiplier) * foodMaxMultiplier;
 
             if (Math.random() < spawnChance) {
-                const x = Math.random() < 0.5 ? -30 : canvas.width + 30;
-                const y = canvas.height * GROUND_HEIGHT_RATIO;
+                let x, y, spawnSource = 'edge';
+
+                // 50% chance to spawn from a bush if bushes exist (rats love bushes!)
+                if (bushes.length > 0 && Math.random() < 0.5) {
+                    const bush = bushes[Math.floor(Math.random() * bushes.length)];
+                    x = bush.x;
+                    y = bush.y;
+                    spawnSource = 'bush';
+                } else {
+                    // Spawn from edge
+                    x = Math.random() < 0.5 ? -30 : canvas.width + 30;
+                    y = canvas.height * GROUND_HEIGHT_RATIO;
+                }
 
                 // FIXED: Rat king only spawns if there are 2+ rats close together (overlapping)
                 let isRatKing = false;
@@ -17270,7 +17632,9 @@ function drawAnts() {
                 const rat = new Rat(x, y, isRatKing);
                 rats.push(rat);
 
-                if (birdPoops.length > 5) {
+                if (spawnSource === 'bush') {
+                    debugLog(`${isRatKing ? 'Rat king' : 'Rat'} emerged from bush at (${x}, ${y})`);
+                } else if (birdPoops.length > 5) {
                     debugLog(`${isRatKing ? 'Rat king' : 'Rat'} attracted by ${birdPoops.length} poops!`);
                 } else {
                     debugLog(`${isRatKing ? 'Rat king' : 'Rat'} spawned at (${x}, ${y})`);
@@ -17833,6 +18197,104 @@ function spawnOwls() {
             debugLog("Hourly melody playlist initialized and shuffled");
         }
 
+        // RARE: Birds spontaneously perform a melody (after music conversations)
+        function playBirdMelody(bird1, bird2) {
+            if (!audioContext || playingTheHits || isMuted) return;
+
+            // Pick a random melody from all 24
+            const allMelodies = getAllMelodies();
+            const melody = allMelodies[Math.floor(Math.random() * allMelodies.length)];
+
+            debugLog(`🎵 Birds performing "${melody.name}" as a duet/solo!`);
+
+            // Disable random chirping during performance
+            playingTheHits = true;
+
+            // Determine if solo or duet
+            const isSolo = !bird2 || Math.random() < 0.3; // 30% chance of solo even with two birds
+            const performingBirds = isSolo ? [bird1] : [bird1, bird2];
+
+            let currentTime = audioContext.currentTime + 0.2;
+            let totalDuration = 0;
+
+            if (isSolo) {
+                // Solo performance - one bird sings entire melody
+                debugLog(`Solo performance by ${getBirdName(bird1)}`);
+                melody.notes.forEach((freq, i) => {
+                    const duration = melody.durations[i] * 1.2; // Slightly longer, more expressive
+
+                    const osc = audioContext.createOscillator();
+                    const gain = audioContext.createGain();
+                    const filter = audioContext.createBiquadFilter();
+
+                    osc.type = 'sine';
+                    osc.frequency.value = freq * 1.5; // Higher pitch for bird voice
+
+                    filter.type = 'bandpass';
+                    filter.frequency.value = freq * 1.5;
+                    filter.Q.value = 4; // More bird-like
+
+                    osc.connect(filter);
+                    filter.connect(gain);
+                    gain.connect(audioContext.destination);
+
+                    gain.gain.value = 0;
+                    gain.gain.setValueAtTime(0, currentTime);
+                    gain.gain.linearRampToValueAtTime(0.12, currentTime + 0.02);
+                    gain.gain.linearRampToValueAtTime(0, currentTime + duration);
+
+                    osc.start(currentTime);
+                    osc.stop(currentTime + duration + 0.01);
+
+                    currentTime += duration + 0.1; // Slight pause between notes
+                    totalDuration = currentTime - audioContext.currentTime;
+                });
+            } else {
+                // Duet - birds alternate notes
+                debugLog(`Duet between ${getBirdName(bird1)} and ${getBirdName(bird2)}`);
+                melody.notes.forEach((freq, i) => {
+                    const currentBird = i % 2 === 0 ? bird1 : bird2;
+                    const duration = melody.durations[i] * 1.1;
+
+                    const osc = audioContext.createOscillator();
+                    const gain = audioContext.createGain();
+                    const filter = audioContext.createBiquadFilter();
+
+                    // Slightly different pitch for each bird
+                    const pitchVariation = currentBird === bird1 ? 1.5 : 1.6;
+                    osc.type = 'sine';
+                    osc.frequency.value = freq * pitchVariation;
+
+                    filter.type = 'bandpass';
+                    filter.frequency.value = freq * pitchVariation;
+                    filter.Q.value = 4;
+
+                    osc.connect(filter);
+                    filter.connect(gain);
+                    gain.connect(audioContext.destination);
+
+                    gain.gain.value = 0;
+                    gain.gain.setValueAtTime(0, currentTime);
+                    gain.gain.linearRampToValueAtTime(0.11, currentTime + 0.02);
+                    gain.gain.linearRampToValueAtTime(0, currentTime + duration);
+
+                    osc.start(currentTime);
+                    osc.stop(currentTime + duration + 0.01);
+
+                    currentTime += duration + 0.08;
+                    totalDuration = currentTime - audioContext.currentTime;
+                });
+            }
+
+            // Add diary entry for this special event
+            addDiaryEntry(`🎵 ${isSolo ? getBirdName(bird1) + ' performed a solo' : 'Two birds sang a duet'} - "${melody.name}"!`, 'special');
+
+            // Re-enable chirping after performance
+            setTimeout(() => {
+                playingTheHits = false;
+            }, totalDuration * 1000 + 500);
+        }
+
         // Play hourly chime melody
         function playHourlyChime() {
             if (!clockEnabled || !audioContext || playingTheHits) return;
@@ -18364,11 +18826,22 @@ function spawnOwls() {
             let conversationType = 'RANDOM';
             let primarySet = EMOJI_SETS.RANDOM;
             let secondarySet = null;
+            let triggerMelody = false;
 
             const typeRoll = Math.random();
 
+            // VERY RARE: Music conversation (~once every 10 game days)
+            // Game day is ~4 min (240s), so 10 days = 2400s = 2,400,000ms
+            // With conversations checking every 2-4min, this gives ~0.5% chance per conversation
+            if (typeRoll < 0.005) {
+                conversationType = 'MUSIC';
+                primarySet = ['🎵', '🎶', '🎤', '🎼', '🎹', '🎸', '🎺'];
+                secondarySet = EMOJI_SETS.EXCITEMENT;
+                triggerMelody = true; // Birds will sing a melody!
+                debugLog('🎵 RARE: Birds are having a music conversation and will sing!');
+            }
             // Context-based conversation selection
-            if (isRaining && typeRoll < 0.3) {
+            else if (isRaining && typeRoll < 0.3) {
                 conversationType = 'WEATHER_COMPLAINT';
                 primarySet = EMOJI_SETS.WEATHER;
                 secondarySet = EMOJI_SETS.COMPLAINT;
@@ -18471,6 +18944,14 @@ function spawnOwls() {
 
             lastEmojiConversationTime = now;
             debugLog(`${conversationType} emoji conversation started between ${getBirdName(bird1)} and ${getBirdName(bird2)}!`);
+
+            // RARE: After music conversation, birds perform a melody!
+            if (triggerMelody) {
+                const conversationDuration = numExchanges * 1500; // 1.5s per exchange
+                setTimeout(() => {
+                    playBirdMelody(bird1, bird2);
+                }, conversationDuration + 500); // Wait for conversation to finish, then pause 0.5s
+            }
         }
 
         // Get emoji based on bird's current state
@@ -19518,7 +19999,25 @@ if (mushroomMode) {
     // ===== MIDDLE GROUND LAYER =====
     // Draw trees in proper depth order (back to front)
     drawTrees(deltaTime);
-    
+
+    // Update and draw bushes (sorted by depth for proper layering)
+    bushes.sort((a, b) => b.depth - a.depth); // Back to front
+    bushes.forEach(bush => {
+        bush.update();
+        bush.draw();
+    });
+
+    // Update and draw tall grass patches
+    tallGrassPatches.forEach(grass => {
+        grass.update(deltaTime, timeOfDay);
+        grass.draw();
+    });
+
+    // Draw decorative stones/rocks
+    stones.forEach(stone => {
+        stone.draw();
+    });
+
     // Draw puddles under everything else
     updatePuddles(deltaTime);
     drawPuddles();
@@ -20222,51 +20721,111 @@ function drawFullScene() {
             const widthFactor = Math.max(1, canvas.width / 1920); // 1920px baseline
             const initialTreeCount = Math.floor(baseTreeCount * widthFactor);
 
-            // Create tree clusters for more natural distribution
+            // Create tree clusters for more natural distribution with MORE VARIETY
             const clusterCount = Math.floor(initialTreeCount / 2.5); // 2-3 trees per cluster
             const clusters = [];
 
             for (let c = 0; c < clusterCount; c++) {
+                // More varied cluster positioning - spread out further
                 const clusterX = 100 + (c * (canvas.width - 200) / clusterCount) +
-                    (Math.random() - 0.5) * 200; // More random cluster positioning
-                const clusterSize = 2 + Math.floor(Math.random() * 2); // 2-3 trees per cluster
-                clusters.push({ x: clusterX, size: clusterSize });
+                    (Math.random() - 0.5) * 300; // Increased from 200 to 300 for more spread
+
+                // Random cluster variants: single big tree, small cluster, or large cluster
+                const clusterVariant = Math.random();
+                let clusterSize, clusterSpacing;
+
+                if (clusterVariant < 0.25) {
+                    // 25% chance: Single majestic tree
+                    clusterSize = 1;
+                    clusterSpacing = 0;
+                } else if (clusterVariant < 0.60) {
+                    // 35% chance: Small cluster (2-3 trees, close together)
+                    clusterSize = 2 + Math.floor(Math.random() * 2);
+                    clusterSpacing = 120; // Closer together
+                } else {
+                    // 40% chance: Large cluster (4-6 trees, more spread)
+                    clusterSize = 4 + Math.floor(Math.random() * 3);
+                    clusterSpacing = 200; // More spread out
+                }
+
+                clusters.push({ x: clusterX, size: clusterSize, spacing: clusterSpacing });
             }
 
             // Spawn trees in clusters
             for (const cluster of clusters) {
                 for (let i = 0; i < cluster.size; i++) {
-                    // Trees cluster closer together (±80px instead of evenly spaced)
-                    const x = cluster.x + (Math.random() - 0.5) * 160;
+                    // Use cluster-specific spacing (single tree = no spread, small/large cluster = varied)
+                    const x = cluster.x + (Math.random() - 0.5) * cluster.spacing;
 
                     // Ensure tree stays on screen
                     const clampedX = Math.max(100, Math.min(canvas.width - 100, x));
 
-                    // Varied tree sizes
-                    const isTall = Math.random() < 0.2;
-                    const trunkHeight = isTall ?
-                        150 + Math.random() * 60 :
-                        100 + Math.random() * 40;
-                    const trunkWidth = isTall ?
-                        20 + Math.random() * 10 :
-                        15 + Math.random() * 8;
-                    const leafRadius = isTall ?
-                        50 + Math.random() * 20 :
-                        40 + Math.random() * 15;
+                    // Varied tree sizes - single trees are BIGGER and more majestic
+                    let isTall, trunkHeight, trunkWidth, leafRadius;
+
+                    if (cluster.size === 1) {
+                        // Single majestic tree: always tall with larger dimensions
+                        isTall = true;
+                        trunkHeight = 180 + Math.random() * 80; // Much taller
+                        trunkWidth = 25 + Math.random() * 15; // Thicker trunk
+                        leafRadius = 60 + Math.random() * 30; // Larger canopy
+                    } else {
+                        // Clustered trees: varied sizes
+                        isTall = Math.random() < 0.2;
+                        trunkHeight = isTall ?
+                            150 + Math.random() * 60 :
+                            100 + Math.random() * 40;
+                        trunkWidth = isTall ?
+                            20 + Math.random() * 10 :
+                            15 + Math.random() * 8;
+                        leafRadius = isTall ?
+                            50 + Math.random() * 20 :
+                            40 + Math.random() * 15;
+                    }
 
                     if (isTall) tallTreeCount++;
 
-                    // Always include some branches
+                    // Single trees always have branches for that majestic look
+                    const hasBranches = cluster.size === 1 ? true : true; // All trees have branches now
                     trees.push(new Tree(
                         clampedX,
                         trunkWidth,
                         trunkHeight,
                         leafRadius,
-                        true // Always include branches for initial trees
+                        hasBranches // Varied branch density based on cluster type
                     ));
                 }
             }
-            
+
+            // Add initial bushes (similar spacing to trees but on ground)
+            const bushCount = 3 + Math.floor(Math.random() * 3); // 3-5 bushes
+            for (let i = 0; i < bushCount; i++) {
+                // Distribute bushes across the ground with some clustering
+                const xPos = 100 + (i * (canvas.width - 200) / bushCount) + (Math.random() - 0.5) * 150;
+                const clampedX = Math.max(80, Math.min(canvas.width - 80, xPos));
+                bushes.push(new Bush(clampedX));
+                debugLog(`Bush spawned at (${clampedX})`);
+            }
+
+            // Add tall grass patches (2-4 scattered patches for fireflies)
+            const grassPatchCount = 2 + Math.floor(Math.random() * 3); // 2-4 patches
+            for (let i = 0; i < grassPatchCount; i++) {
+                // Random positions across the ground, avoiding edges
+                const xPos = 150 + Math.random() * (canvas.width - 300);
+                const patchWidth = 40 + Math.random() * 60; // 40-100px wide
+                tallGrassPatches.push(new TallGrass(xPos, patchWidth));
+                debugLog(`Tall grass patch spawned at (${xPos}), width: ${patchWidth.toFixed(0)}px`);
+            }
+
+            // Add decorative stones/rocks (4-8 scattered on ground)
+            const stoneCount = 4 + Math.floor(Math.random() * 5); // 4-8 stones
+            for (let i = 0; i < stoneCount; i++) {
+                const xPos = 100 + Math.random() * (canvas.width - 200);
+                const yPos = canvas.height * GROUND_HEIGHT_RATIO + 5 + Math.random() * 15; // Slightly into grass
+                stones.push(new Stone(xPos, yPos));
+            }
+            debugLog(`${stoneCount} decorative stones added to scene`);
+
             // Add initial birds with staggered entry
             const initialBirds = 3; // Ensure 3 initial birds
             let delay = 2000; // Start after 2 seconds
